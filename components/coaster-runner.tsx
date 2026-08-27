@@ -3,14 +3,16 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
 /**
- * Achterbahn-Flucht — ein Endless-Runner im Subway-Surfers-Stil.
- * Ein dicker Junge mit Topfschnitt flieht auf einer Achterbahn vor dem
- * Papageien-Mann und sammelt Bierflaschen als Punkte.
+ * Achterbahn-Flucht — ein Endless-Runner im 8-Bit-Look.
+ * Der dicke Junge mit Topfschnitt sitzt fest im Achterbahn-Wagon und
+ * bewegt lediglich seine Hände nach links und rechts, um Bierflaschen
+ * zu schnappen und Hindernissen auszuweichen. Der Papageien-Mann
+ * verfolgt ihn auf der Schiene.
  */
 
 type Lane = -1 | 0 | 1
 
-type EntityType = "bottle" | "block" | "overhead"
+type EntityType = "bottle" | "block"
 
 interface Entity {
   id: number
@@ -24,8 +26,44 @@ type Phase = "start" | "playing" | "over"
 
 const LANE_X: Record<Lane, number> = { [-1]: -1, [0]: 0, [1]: 1 }
 
+// Chunkiness of the 8-bit pixelation post-process.
+const PIXEL = 4
+
+// ---- 8-bit palette ----
+const C = {
+  skyTop: "#f2954a",
+  skySun: "#fff1d6",
+  hill: "#c97a3e",
+  ground: "#5a8a3a",
+  deck: "#5a3f2a",
+  sleeper: "#3a2818",
+  rail: "#d64545",
+  railInner: "#a93434",
+  wagonBody: "#8b3a2a",
+  wagonTrim: "#d4a017",
+  wheel: "#2a2a2a",
+  hub: "#9a9a9a",
+  shirt: "#e2483d",
+  skin: "#f2c9a0",
+  hair: "#3a2416",
+  ink: "#222222",
+  parrotBody: "#2fae5a",
+  parrotBelly: "#f2c94c",
+  parrotWing: "#d64545",
+  parrotCrest: "#e2483d",
+  beak: "#f2a71c",
+  bottleBody: "#8a5a1e",
+  bottleCap: "#d4a017",
+  bottleLabel: "#f4e4c1",
+  bottleStripe: "#b23b3b",
+  blockBody: "#3a3a44",
+  blockStripe: "#f2c94c",
+}
+
 export default function CoasterRunner() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const offscreenRef = useRef<HTMLCanvasElement | null>(null)
+  const pixelRef = useRef<HTMLCanvasElement | null>(null)
   const [phase, setPhase] = useState<Phase>("start")
   const [score, setScore] = useState(0)
   const [best, setBest] = useState(0)
@@ -34,9 +72,7 @@ export default function CoasterRunner() {
   const stateRef = useRef({
     phase: "start" as Phase,
     lane: 0 as Lane,
-    laneVisual: 0, // smoothly interpolated lane position for rendering
-    ducking: false,
-    duckTimer: 0,
+    laneVisual: 0, // smoothly interpolated hand position for rendering
     entities: [] as Entity[],
     speed: 0.55, // z-units per second
     spawnTimer: 0,
@@ -57,8 +93,6 @@ export default function CoasterRunner() {
     const s = stateRef.current
     s.lane = 0
     s.laneVisual = 0
-    s.ducking = false
-    s.duckTimer = 0
     s.entities = []
     s.speed = 0.55
     s.spawnTimer = 0
@@ -82,22 +116,19 @@ export default function CoasterRunner() {
   const move = useCallback((dir: -1 | 1) => {
     const s = stateRef.current
     if (s.phase !== "playing") return
-    const next = Math.max(-1, Math.min(1, s.lane + dir)) as Lane
-    s.lane = next
+    s.lane = Math.max(-1, Math.min(1, s.lane + dir)) as Lane
   }, [])
 
-  const setDuck = useCallback((on: boolean) => {
-    const s = stateRef.current
-    if (s.phase !== "playing") return
-    s.ducking = on
-    if (on) s.duckTimer = 0.6 // auto-stand after a moment on touch tap
-  }, [])
+  // keep a ref of phase for the render function
+  const phaseRef = useRef<Phase>(phase)
+  useEffect(() => {
+    phaseRef.current = phase
+  }, [phase])
 
   // ---- Input: keyboard ----
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      const s = stateRef.current
-      if (s.phase === "start" || s.phase === "over") {
+      if (stateRef.current.phase !== "playing") {
         if (e.code === "Space" || e.code === "Enter") {
           e.preventDefault()
           start()
@@ -110,23 +141,10 @@ export default function CoasterRunner() {
       } else if (e.code === "ArrowRight" || e.code === "KeyD") {
         e.preventDefault()
         move(1)
-      } else if (e.code === "ArrowDown" || e.code === "KeyS") {
-        e.preventDefault()
-        s.ducking = true
-        s.duckTimer = 0
-      }
-    }
-    const up = (e: KeyboardEvent) => {
-      if (e.code === "ArrowDown" || e.code === "KeyS") {
-        stateRef.current.ducking = false
       }
     }
     window.addEventListener("keydown", down)
-    window.addEventListener("keyup", up)
-    return () => {
-      window.removeEventListener("keydown", down)
-      window.removeEventListener("keyup", up)
-    }
+    return () => window.removeEventListener("keydown", down)
   }, [move, start])
 
   // ---- Input: touch swipe ----
@@ -154,11 +172,7 @@ export default function CoasterRunner() {
         if (s.phase !== "playing") start()
         return
       }
-      if (adx > ady) {
-        move(dx > 0 ? 1 : -1)
-      } else if (dy > 0) {
-        setDuck(true)
-      }
+      if (adx > ady) move(dx > 0 ? 1 : -1)
     }
     canvas.addEventListener("touchstart", onStart, { passive: true })
     canvas.addEventListener("touchend", onEnd, { passive: true })
@@ -166,7 +180,7 @@ export default function CoasterRunner() {
       canvas.removeEventListener("touchstart", onStart)
       canvas.removeEventListener("touchend", onEnd)
     }
-  }, [move, setDuck, start])
+  }, [move, start])
 
   // ---- Main loop ----
   useEffect(() => {
@@ -186,6 +200,7 @@ export default function CoasterRunner() {
       canvas.style.width = w + "px"
       canvas.style.height = h + "px"
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.imageSmoothingEnabled = false
     }
     resize()
     window.addEventListener("resize", resize)
@@ -205,7 +220,46 @@ export default function CoasterRunner() {
         s.coasterPhase += dt * 0.6
       }
 
-      draw(ctx, W, H, s, phaseRef.current)
+      // Render the scene at full resolution to an offscreen buffer ...
+      let off = offscreenRef.current
+      if (!off) {
+        off = document.createElement("canvas")
+        offscreenRef.current = off
+      }
+      if (off.width !== W || off.height !== H) {
+        off.width = W
+        off.height = H
+      }
+      const octx = off.getContext("2d")
+      if (octx) {
+        octx.setTransform(1, 0, 0, 1, 0, 0)
+        octx.imageSmoothingEnabled = false
+        octx.clearRect(0, 0, W, H)
+        draw(octx, W, H, s, phaseRef.current)
+      }
+
+      // ... then pixelate it for the 8-bit look (downsample -> nearest upscale).
+      const pw = Math.max(1, Math.round(W / PIXEL))
+      const ph = Math.max(1, Math.round(H / PIXEL))
+      let tmp = pixelRef.current
+      if (!tmp) {
+        tmp = document.createElement("canvas")
+        pixelRef.current = tmp
+      }
+      if (tmp.width !== pw || tmp.height !== ph) {
+        tmp.width = pw
+        tmp.height = ph
+      }
+      const tctx = tmp.getContext("2d")
+      if (tctx && octx) {
+        tctx.setTransform(1, 0, 0, 1, 0, 0)
+        tctx.imageSmoothingEnabled = false
+        tctx.clearRect(0, 0, pw, ph)
+        tctx.drawImage(off, 0, 0, W, H, 0, 0, pw, ph)
+        ctx.imageSmoothingEnabled = false
+        ctx.clearRect(0, 0, W, H)
+        ctx.drawImage(tmp, 0, 0, pw, ph, 0, 0, W, H)
+      }
 
       rafRef.current = requestAnimationFrame(loop)
     }
@@ -217,27 +271,14 @@ export default function CoasterRunner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // keep a ref of phase for the render function
-  const phaseRef = useRef<Phase>(phase)
-  useEffect(() => {
-    phaseRef.current = phase
-  }, [phase])
-
   // ---- Update logic ----
   function update(s: typeof stateRef.current, dt: number) {
-    // Speed ramps up over distance.
     s.distance += s.speed * dt
     s.speed = Math.min(1.5, 0.55 + s.distance * 0.006)
     s.bob += dt * (6 + s.speed * 6)
     s.coasterPhase += dt * 1.4
 
-    // duck timer (touch)
-    if (s.ducking && s.duckTimer > 0) {
-      s.duckTimer -= dt
-      if (s.duckTimer <= 0) s.ducking = false
-    }
-
-    // smooth lane visual
+    // smooth hand position visual
     const target = LANE_X[s.lane]
     s.laneVisual += (target - s.laneVisual) * Math.min(1, dt * 12)
 
@@ -256,25 +297,15 @@ export default function CoasterRunner() {
     for (const e of s.entities) {
       e.z += s.speed * dt
     }
-    const playerLane = s.lane
     for (const e of s.entities) {
       if (e.scored) continue
-      // collision window near the player
-      if (e.z >= 0.9 && e.z <= 1.06) {
-        if (e.lane === playerLane) {
-          if (e.type === "bottle") {
-            e.scored = true
-            s.score += 10
-            setScore(s.score)
-          } else if (e.type === "block") {
-            e.scored = true
-            gameOver(s)
-          } else if (e.type === "overhead") {
-            if (!s.ducking) {
-              e.scored = true
-              gameOver(s)
-            }
-          }
+      if (e.z >= 0.9 && e.z <= 1.06 && e.lane === s.lane) {
+        e.scored = true
+        if (e.type === "bottle") {
+          s.score += 10
+          setScore(s.score)
+        } else {
+          gameOver(s)
         }
       }
     }
@@ -285,23 +316,14 @@ export default function CoasterRunner() {
   }
 
   function spawn(s: typeof stateRef.current) {
-    // choose 1-2 lanes, never fully block all three
     const roll = Math.random()
     const lanes: Lane[] = [-1, 0, 1]
     const chosen = lanes[Math.floor(Math.random() * 3)]
-    let type: EntityType
-    if (roll < 0.5) type = "bottle"
-    else if (roll < 0.78) type = "block"
-    else type = "overhead"
+    const type: EntityType = roll < 0.55 ? "bottle" : "block"
 
-    s.entities.push({
-      id: s.nextId++,
-      type,
-      lane: chosen,
-      z: 0.02,
-    })
+    s.entities.push({ id: s.nextId++, type, lane: chosen, z: 0.02 })
 
-    // sometimes add a bottle trail in a safe lane
+    // sometimes add a bonus bottle in a different lane
     if (Math.random() < 0.35) {
       const other = lanes.filter((l) => l !== chosen)
       const l = other[Math.floor(Math.random() * other.length)]
@@ -313,27 +335,34 @@ export default function CoasterRunner() {
     s.phase = "over"
     s.shake = 1
     setPhase("over")
-    setBest((b) => {
-      const nb = Math.max(b, s.score)
-      return nb
-    })
+    setBest((b) => Math.max(b, s.score))
   }
 
-  // ---- Rendering ----
-  function project(W: number, H: number, lane: number, z: number, s: typeof stateRef.current) {
+  // ---- Rendering helpers ----
+  function project(
+    W: number,
+    H: number,
+    lane: number,
+    z: number,
+    s: typeof stateRef.current,
+  ) {
     const horizon = H * 0.34
-    // perspective factor grows toward the player
     const p = Math.pow(z, 1.1)
     const y = horizon + (H - horizon) * p
-    // rollercoaster vertical hills based on z + track phase
     const hill = Math.sin(z * 6 - s.coasterPhase * 2) * (1 - p) * 46
-    const roadHalf = (W * 0.09) + (W * 0.42) * p
+    const roadHalf = W * 0.09 + W * 0.42 * p
     const x = W / 2 + lane * roadHalf
     const scale = 0.18 + p * 0.95
     return { x, y: y + hill, scale }
   }
 
-  function draw(ctx: CanvasRenderingContext2D, W: number, H: number, s: typeof stateRef.current, ph: Phase) {
+  function draw(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    s: typeof stateRef.current,
+    ph: Phase,
+  ) {
     const shakeX = s.shake > 0 ? (Math.random() - 0.5) * 10 * s.shake : 0
     const shakeY = s.shake > 0 ? (Math.random() - 0.5) * 10 * s.shake : 0
     ctx.save()
@@ -343,44 +372,44 @@ export default function CoasterRunner() {
     drawScenery(ctx, W, H, s)
     drawTrack(ctx, W, H, s)
 
-    // sort entities far -> near
-    const ents = [...s.entities].sort((a, b) => a.z - b.z)
-
-    // parrot chaser (drawn far behind, in player's lane-ish)
+    // parrot chaser (drawn far behind)
     drawParrot(ctx, W, H, s)
 
+    // sort entities far -> near
+    const ents = [...s.entities].sort((a, b) => a.z - b.z)
     for (const e of ents) {
       if (e.scored && e.type === "bottle") continue
       const { x, y, scale } = project(W, H, LANE_X[e.lane], e.z, s)
       if (e.type === "bottle") drawBottle(ctx, x, y, scale)
-      else if (e.type === "block") drawBlock(ctx, x, y, scale)
-      else if (e.type === "overhead") drawOverhead(ctx, W, x, y, scale, s, e.z)
+      else drawBlock(ctx, x, y, scale)
     }
 
-    // player
+    // player (boy sitting in the wagon, hands reaching out)
     drawBoy(ctx, W, H, s)
 
     ctx.restore()
   }
 
   function drawSky(ctx: CanvasRenderingContext2D, W: number, H: number) {
-    const g = ctx.createLinearGradient(0, 0, 0, H)
-    g.addColorStop(0, "#ff9d5c")
-    g.addColorStop(0.4, "#ffb27a")
-    g.addColorStop(0.7, "#ffd9a0")
-    ctx.fillStyle = g
-    ctx.fillRect(0, 0, W, H)
-    // sun
-    ctx.fillStyle = "rgba(255,241,214,0.9)"
+    const horizon = H * 0.34
+    ctx.fillStyle = C.skyTop
+    ctx.fillRect(0, 0, W, horizon)
+    // sun (round at full res, pixelated by the post-process)
+    ctx.fillStyle = C.skySun
     ctx.beginPath()
     ctx.arc(W * 0.5, H * 0.24, Math.min(W, H) * 0.09, 0, Math.PI * 2)
     ctx.fill()
   }
 
-  function drawScenery(ctx: CanvasRenderingContext2D, W: number, H: number, s: typeof stateRef.current) {
+  function drawScenery(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    s: typeof stateRef.current,
+  ) {
     const horizon = H * 0.34
     // distant hills
-    ctx.fillStyle = "#e08a4f"
+    ctx.fillStyle = C.hill
     ctx.beginPath()
     ctx.moveTo(0, horizon)
     for (let i = 0; i <= W; i += 40) {
@@ -391,10 +420,7 @@ export default function CoasterRunner() {
     ctx.fill()
 
     // ground below horizon
-    const g = ctx.createLinearGradient(0, horizon, 0, H)
-    g.addColorStop(0, "#7fae4b")
-    g.addColorStop(1, "#5c8a34")
-    ctx.fillStyle = g
+    ctx.fillStyle = C.ground
     ctx.fillRect(0, horizon, W, H - horizon)
 
     // amusement park ferris wheel silhouette
@@ -419,32 +445,33 @@ export default function CoasterRunner() {
     ctx.stroke()
   }
 
-  function drawTrack(ctx: CanvasRenderingContext2D, W: number, H: number, s: typeof stateRef.current) {
-    // Build the coaster rail as two edges (lane -1.5 and 1.5) sampled over z.
+  function drawTrack(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    s: typeof stateRef.current,
+  ) {
     const steps = 26
     const leftPts: { x: number; y: number }[] = []
     const rightPts: { x: number; y: number }[] = []
-    const midPts: { x: number; y: number }[] = []
+    const innerL: { x: number; y: number }[] = []
+    const innerR: { x: number; y: number }[] = []
     for (let i = 0; i <= steps; i++) {
       const z = i / steps
-      const l = project(W, H, -1.5, z, s)
-      const r = project(W, H, 1.5, z, s)
-      const m = project(W, H, 0, z, s)
-      leftPts.push({ x: l.x, y: l.y })
-      rightPts.push({ x: r.x, y: r.y })
-      midPts.push({ x: m.x, y: m.y })
+      leftPts.push(project(W, H, -1.5, z, s))
+      rightPts.push(project(W, H, 1.5, z, s))
+      innerL.push(project(W, H, -0.5, z, s))
+      innerR.push(project(W, H, 0.5, z, s))
     }
 
     // deck
     ctx.beginPath()
     ctx.moveTo(leftPts[0].x, leftPts[0].y)
     for (const p of leftPts) ctx.lineTo(p.x, p.y)
-    for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i].x, rightPts[i].y)
+    for (let i = rightPts.length - 1; i >= 0; i--)
+      ctx.lineTo(rightPts[i].x, rightPts[i].y)
     ctx.closePath()
-    const dg = ctx.createLinearGradient(0, H * 0.34, 0, H)
-    dg.addColorStop(0, "#6b4a33")
-    dg.addColorStop(1, "#4a3120")
-    ctx.fillStyle = dg
+    ctx.fillStyle = C.deck
     ctx.fill()
 
     // ties (sleepers)
@@ -453,7 +480,7 @@ export default function CoasterRunner() {
       if (Math.sin(p * 40) < 0) continue
       const l = leftPts[i]
       const r = rightPts[i]
-      ctx.strokeStyle = "rgba(30,18,10,0.5)"
+      ctx.strokeStyle = C.sleeper
       ctx.lineWidth = 1 + p * 4
       ctx.beginPath()
       ctx.moveTo(l.x, l.y)
@@ -461,7 +488,6 @@ export default function CoasterRunner() {
       ctx.stroke()
     }
 
-    // lane dividers (rails)
     const drawRail = (pts: { x: number; y: number }[], color: string) => {
       ctx.strokeStyle = color
       ctx.lineWidth = 3
@@ -469,30 +495,24 @@ export default function CoasterRunner() {
       pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)))
       ctx.stroke()
     }
-    drawRail(leftPts, "#d64545")
-    drawRail(rightPts, "#d64545")
-    // inner lane lines at -0.5 and 0.5
-    const innerL: { x: number; y: number }[] = []
-    const innerR: { x: number; y: number }[] = []
-    for (let i = 0; i <= steps; i++) {
-      const z = i / steps
-      innerL.push(project(W, H, -0.5, z, s))
-      innerR.push(project(W, H, 0.5, z, s))
-    }
-    drawRail(innerL, "rgba(255,220,180,0.25)")
-    drawRail(innerR, "rgba(255,220,180,0.25)")
+    drawRail(leftPts, C.rail)
+    drawRail(rightPts, C.rail)
+    drawRail(innerL, C.railInner)
+    drawRail(innerR, C.railInner)
   }
 
-  function drawBottle(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number) {
+  function drawBottle(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    scale: number,
+  ) {
     const h = 54 * scale
     const w = 20 * scale
     ctx.save()
     ctx.translate(x, y - h)
-    // glow
-    ctx.shadowColor = "rgba(255,200,60,0.8)"
-    ctx.shadowBlur = 16 * scale
     // body
-    ctx.fillStyle = "#8a5a1e"
+    ctx.fillStyle = C.bottleBody
     ctx.beginPath()
     ctx.moveTo(-w / 2, h)
     ctx.lineTo(-w / 2, h * 0.42)
@@ -504,27 +524,30 @@ export default function CoasterRunner() {
     ctx.lineTo(w / 2, h)
     ctx.closePath()
     ctx.fill()
-    ctx.shadowBlur = 0
     // cap
-    ctx.fillStyle = "#d4a017"
+    ctx.fillStyle = C.bottleCap
     ctx.fillRect(-w * 0.22, -h * 0.06, w * 0.44, h * 0.08)
     // label
-    ctx.fillStyle = "#f4e4c1"
+    ctx.fillStyle = C.bottleLabel
     ctx.fillRect(-w / 2, h * 0.55, w, h * 0.22)
-    ctx.fillStyle = "#b23b3b"
+    ctx.fillStyle = C.bottleStripe
     ctx.fillRect(-w / 2, h * 0.6, w, h * 0.05)
     ctx.restore()
   }
 
-  function drawBlock(ctx: CanvasRenderingContext2D, x: number, y: number, scale: number) {
+  function drawBlock(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    scale: number,
+  ) {
     const w = 90 * scale
     const h = 70 * scale
     ctx.save()
     ctx.translate(x, y - h)
-    // hazard barrier (rollercoaster car / crate)
-    ctx.fillStyle = "#3a3a44"
+    ctx.fillStyle = C.blockBody
     ctx.fillRect(-w / 2, 0, w, h)
-    ctx.fillStyle = "#f2c94c"
+    ctx.fillStyle = C.blockStripe
     for (let i = -w / 2; i < w / 2; i += 18 * scale) {
       ctx.beginPath()
       ctx.moveTo(i, h * 0.35)
@@ -540,138 +563,110 @@ export default function CoasterRunner() {
     ctx.restore()
   }
 
-  function drawOverhead(
+  function drawWagon(
     ctx: CanvasRenderingContext2D,
-    W: number,
-    x: number,
-    y: number,
+    cx: number,
+    footY: number,
     scale: number,
-    s: typeof stateRef.current,
-    z: number,
   ) {
-    // a bar the player must duck under, spanning the lane, up high
-    const w = 96 * scale
-    const barY = y - 118 * scale
-    ctx.save()
-    // posts
-    ctx.fillStyle = "#8a1f1f"
-    ctx.fillRect(x - w / 2, barY, 8 * scale, 120 * scale)
-    ctx.fillRect(x + w / 2 - 8 * scale, barY, 8 * scale, 120 * scale)
-    // bar
-    ctx.fillStyle = "#d64545"
-    ctx.fillRect(x - w / 2, barY, w, 16 * scale)
-    // stripes
-    ctx.fillStyle = "#f4e4c1"
-    for (let i = -w / 2; i < w / 2; i += 20 * scale) {
-      ctx.fillRect(x + i, barY, 10 * scale, 16 * scale)
-    }
-    ctx.restore()
+    const wW = 96 * scale
+    const wH = 30 * scale
+    const topY = footY - wH
+    // body
+    ctx.fillStyle = C.wagonBody
+    ctx.fillRect(cx - wW / 2, topY, wW, wH)
+    // trim
+    ctx.fillStyle = C.wagonTrim
+    ctx.fillRect(cx - wW / 2, topY, wW, 6 * scale)
+    // wheels
+    ctx.fillStyle = C.wheel
+    ctx.fillRect(cx - wW / 2 + 6 * scale, footY - 4 * scale, 18 * scale, 18 * scale)
+    ctx.fillRect(cx + wW / 2 - 24 * scale, footY - 4 * scale, 18 * scale, 18 * scale)
+    // hubs
+    ctx.fillStyle = C.hub
+    ctx.fillRect(cx - wW / 2 + 11 * scale, footY + 2 * scale, 8 * scale, 8 * scale)
+    ctx.fillRect(cx + wW / 2 - 19 * scale, footY + 2 * scale, 8 * scale, 8 * scale)
   }
 
-  function drawBoy(ctx: CanvasRenderingContext2D, W: number, H: number, s: typeof stateRef.current) {
-    const base = project(W, H, s.laneVisual, 1.0, s)
-    const x = base.x
-    const y = base.y + 6
-    const scale = 1.15
-    const bobY = Math.sin(s.bob) * 4
-    const duck = s.ducking
-    const bodyH = (duck ? 46 : 78) * scale
-    const bodyW = (duck ? 74 : 62) * scale
-
-    ctx.save()
-    ctx.translate(x, y + bobY)
+  function drawBoy(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    s: typeof stateRef.current,
+  ) {
+    // The boy sits fixed in the center wagon; only his hands move.
+    const base = project(W, H, 0, 1.0, s)
+    const cx = base.x
+    const footY = base.y + 6
+    const bobY = Math.sin(s.bob) * 3
+    const scale = base.scale
+    const sc = (n: number) => n * scale
 
     // shadow
     ctx.fillStyle = "rgba(0,0,0,0.25)"
     ctx.beginPath()
-    ctx.ellipse(0, 6, bodyW * 0.55, 12, 0, 0, Math.PI * 2)
+    ctx.ellipse(cx, footY + sc(10), sc(46), sc(10), 0, 0, Math.PI * 2)
     ctx.fill()
 
-    // legs
-    if (!duck) {
-      const swing = Math.sin(s.bob) * 10
-      ctx.fillStyle = "#2f3a56"
-      ctx.fillRect(-18, -14, 15, 18 + swing)
-      ctx.fillRect(4, -14, 15, 18 - swing)
-      ctx.fillStyle = "#222"
-      ctx.fillRect(-20, 2 + Math.max(0, swing), 20, 8)
-      ctx.fillRect(2, 2 + Math.max(0, -swing), 20, 8)
-    } else {
-      ctx.fillStyle = "#2f3a56"
-      ctx.fillRect(-24, -8, 20, 12)
-      ctx.fillRect(6, -8, 20, 12)
-    }
+    // wagon
+    drawWagon(ctx, cx, footY, scale, s)
 
-    // chubby body / shirt
-    const shirtY = -bodyH
-    ctx.fillStyle = "#e2483d"
-    ctx.beginPath()
-    ctx.moveTo(-bodyW / 2, 0)
-    ctx.quadraticCurveTo(-bodyW / 2 - 6, shirtY / 2, -bodyW / 2 + 6, shirtY)
-    ctx.lineTo(bodyW / 2 - 6, shirtY)
-    ctx.quadraticCurveTo(bodyW / 2 + 6, shirtY / 2, bodyW / 2, 0)
-    ctx.closePath()
-    ctx.fill()
-
-    // arms (swing out to the sides = steering)
-    const armSwing = Math.sin(s.bob + 1) * 8
-    ctx.strokeStyle = "#e2483d"
-    ctx.lineWidth = 12 * scale
-    ctx.lineCap = "round"
-    const armY = shirtY + bodyH * 0.4
-    ctx.beginPath()
-    ctx.moveTo(-bodyW / 2 + 6, armY)
-    ctx.lineTo(-bodyW / 2 - 16, armY + 8 + armSwing)
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.moveTo(bodyW / 2 - 6, armY)
-    ctx.lineTo(bodyW / 2 + 16, armY + 8 - armSwing)
-    ctx.stroke()
-    // hands
-    ctx.fillStyle = "#f2c9a0"
-    ctx.beginPath()
-    ctx.arc(-bodyW / 2 - 16, armY + 8 + armSwing, 6, 0, Math.PI * 2)
-    ctx.arc(bodyW / 2 + 16, armY + 8 - armSwing, 6, 0, Math.PI * 2)
-    ctx.fill()
+    // torso (sitting)
+    const torsoH = sc(42)
+    const torsoW = sc(48)
+    const torsoBottomY = footY - sc(8) + bobY
+    const torsoTopY = torsoBottomY - torsoH
+    ctx.fillStyle = C.shirt
+    ctx.fillRect(cx - torsoW / 2, torsoTopY, torsoW, torsoH)
 
     // head
-    const headR = 26 * scale
-    const headY = shirtY - headR * (duck ? 0.5 : 0.8)
-    ctx.fillStyle = "#f2c9a0"
-    ctx.beginPath()
-    ctx.arc(0, headY, headR, 0, Math.PI * 2)
-    ctx.fill()
-    // cheeks (chubby)
-    ctx.fillStyle = "rgba(230,140,120,0.4)"
-    ctx.beginPath()
-    ctx.arc(-headR * 0.5, headY + 6, 7, 0, Math.PI * 2)
-    ctx.arc(headR * 0.5, headY + 6, 7, 0, Math.PI * 2)
-    ctx.fill()
+    const headR = sc(22)
+    const headY = torsoTopY - headR + bobY
+    ctx.fillStyle = C.skin
+    ctx.fillRect(cx - headR, headY - headR, headR * 2, headR * 2)
+    // bowl-cut hair (Topfschnitt)
+    ctx.fillStyle = C.hair
+    ctx.fillRect(cx - headR, headY - headR, headR * 2, sc(16))
+    ctx.fillRect(cx - headR, headY - sc(2), headR * 2, sc(5))
     // eyes
-    ctx.fillStyle = "#222"
-    ctx.beginPath()
-    ctx.arc(-8, headY - 2, 3, 0, Math.PI * 2)
-    ctx.arc(8, headY - 2, 3, 0, Math.PI * 2)
-    ctx.fill()
-    // bowl cut hair (Topfschnitt) — a rounded cap over the top half
-    ctx.fillStyle = "#3a2416"
-    ctx.beginPath()
-    ctx.arc(0, headY, headR + 3, Math.PI, 0)
-    ctx.lineTo(headR + 3, headY - 2)
-    ctx.quadraticCurveTo(headR + 3, headY + 8, headR - 6, headY + 8)
-    ctx.lineTo(-(headR - 6), headY + 8)
-    ctx.quadraticCurveTo(-(headR + 3), headY + 8, -(headR + 3), headY - 2)
-    ctx.closePath()
-    ctx.fill()
-    // straight fringe line
-    ctx.fillStyle = "#3a2416"
-    ctx.fillRect(-headR - 3, headY - 4, (headR + 3) * 2, 6)
+    ctx.fillStyle = C.ink
+    ctx.fillRect(cx - sc(9), headY - sc(2), sc(4), sc(4))
+    ctx.fillRect(cx + sc(5), headY - sc(2), sc(4), sc(4))
 
-    ctx.restore()
+    // ---- hands reach toward the active lane ----
+    const handLane = s.laneVisual
+    const hp = project(W, H, handLane, 1.0, s)
+    const handX = hp.x
+    const handY = footY - sc(26) + bobY
+    const shY = torsoTopY + sc(12)
+    const shL = cx - torsoW / 2 + sc(6)
+    const shR = cx + torsoW / 2 - sc(6)
+
+    // arms
+    ctx.strokeStyle = C.shirt
+    ctx.lineWidth = sc(10)
+    ctx.lineCap = "butt"
+    ctx.beginPath()
+    ctx.moveTo(shL, shY)
+    ctx.lineTo(handX - sc(4), handY + sc(4))
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(shR, shY)
+    ctx.lineTo(handX + sc(4), handY + sc(8))
+    ctx.stroke()
+
+    // hands (fists)
+    ctx.fillStyle = C.skin
+    ctx.fillRect(handX - sc(7), handY - sc(7), sc(14), sc(14))
+    ctx.fillRect(handX - sc(3), handY + sc(4), sc(12), sc(12))
   }
 
-  function drawParrot(ctx: CanvasRenderingContext2D, W: number, H: number, s: typeof stateRef.current) {
-    // The chaser is behind the player, drawn near the horizon, weaving.
+  function drawParrot(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    s: typeof stateRef.current,
+  ) {
     const weave = Math.sin(s.bob * 0.7) * 0.5
     const p = project(W, H, weave, s.parrotDist, s)
     const scale = p.scale * 1.3
@@ -688,8 +683,8 @@ export default function CoasterRunner() {
     ctx.ellipse(0, 70 * scale, 40 * scale, 8 * scale, 0, 0, Math.PI * 2)
     ctx.fill()
 
-    // wings (flapping arms)
-    ctx.fillStyle = "#d64545"
+    // wings (flapping)
+    ctx.fillStyle = C.parrotWing
     ctx.beginPath()
     ctx.moveTo(-14 * scale, 20 * scale)
     ctx.quadraticCurveTo(-60 * scale, 10 * scale - flap, -50 * scale, 46 * scale - flap)
@@ -703,24 +698,24 @@ export default function CoasterRunner() {
     ctx.closePath()
     ctx.fill()
 
-    // body (green costume)
-    ctx.fillStyle = "#2fae5a"
+    // body
+    ctx.fillStyle = C.parrotBody
     ctx.beginPath()
     ctx.ellipse(0, 40 * scale, 24 * scale, 34 * scale, 0, 0, Math.PI * 2)
     ctx.fill()
-    // belly feathers
-    ctx.fillStyle = "#f2c94c"
+    // belly
+    ctx.fillStyle = C.parrotBelly
     ctx.beginPath()
     ctx.ellipse(0, 48 * scale, 12 * scale, 20 * scale, 0, 0, Math.PI * 2)
     ctx.fill()
 
     // head
-    ctx.fillStyle = "#2fae5a"
+    ctx.fillStyle = C.parrotBody
     ctx.beginPath()
     ctx.arc(0, 4 * scale, 22 * scale, 0, Math.PI * 2)
     ctx.fill()
-    // head crest
-    ctx.fillStyle = "#e2483d"
+    // crest
+    ctx.fillStyle = C.parrotCrest
     ctx.beginPath()
     ctx.moveTo(0, -20 * scale)
     ctx.lineTo(-6 * scale, -34 * scale)
@@ -729,13 +724,13 @@ export default function CoasterRunner() {
     ctx.lineTo(8 * scale, -20 * scale)
     ctx.closePath()
     ctx.fill()
-    // human face inside beak opening
-    ctx.fillStyle = "#f2c9a0"
+    // face
+    ctx.fillStyle = C.skin
     ctx.beginPath()
     ctx.arc(0, 8 * scale, 12 * scale, 0, Math.PI * 2)
     ctx.fill()
     // angry eyes
-    ctx.strokeStyle = "#222"
+    ctx.strokeStyle = C.ink
     ctx.lineWidth = 2 * scale
     ctx.beginPath()
     ctx.moveTo(-8 * scale, 2 * scale)
@@ -744,7 +739,7 @@ export default function CoasterRunner() {
     ctx.lineTo(2 * scale, 5 * scale)
     ctx.stroke()
     // beak
-    ctx.fillStyle = "#f2a71c"
+    ctx.fillStyle = C.beak
     ctx.beginPath()
     ctx.moveTo(-10 * scale, 12 * scale)
     ctx.lineTo(10 * scale, 12 * scale)
@@ -756,18 +751,27 @@ export default function CoasterRunner() {
   }
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-black select-none">
-      <canvas ref={canvasRef} className="block h-full w-full touch-none" />
+    <div
+      className="relative h-full w-full overflow-hidden bg-black select-none"
+      style={{ imageRendering: "pixelated" }}
+    >
+      <canvas ref={canvasRef} className="block h-full w-full touch-none" style={{ imageRendering: "pixelated" }} />
 
       {/* HUD */}
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between p-4">
-        <div className="rounded-xl bg-black/40 px-4 py-2 backdrop-blur-sm">
-          <div className="text-xs font-medium uppercase tracking-widest text-amber-200/80">Bierflaschen</div>
+        <div className="rounded-xl bg-black/50 px-4 py-2">
+          <div className="text-xs font-medium uppercase tracking-widest text-amber-200/80">
+            Bierflaschen
+          </div>
           <div className="font-mono text-3xl font-bold text-amber-300">{score}</div>
         </div>
-        <div className="rounded-xl bg-black/40 px-4 py-2 text-right backdrop-blur-sm">
-          <div className="text-xs font-medium uppercase tracking-widest text-amber-200/80">Rekord</div>
-          <div className="font-mono text-2xl font-bold text-white">{Math.max(best, score)}</div>
+        <div className="rounded-xl bg-black/50 px-4 py-2 text-right">
+          <div className="text-xs font-medium uppercase tracking-widest text-amber-200/80">
+            Rekord
+          </div>
+          <div className="font-mono text-2xl font-bold text-white">
+            {Math.max(best, score)}
+          </div>
         </div>
       </div>
 
@@ -780,15 +784,19 @@ export default function CoasterRunner() {
                 Achterbahn-Flucht
               </h1>
               <p className="max-w-md text-pretty text-base leading-relaxed text-white/90">
-                Der Junge mit dem Topfschnitt flieht auf der Achterbahn vor dem Mann im Papageienkostüm. Weiche
-                Hindernissen aus und sammle Bierflaschen!
+                Der Junge mit dem Topfschnitt sitzt im Achterbahn-Wagon und
+                streckt nur die Hände nach links und rechts, um Bierflaschen zu
+                schnappen. Weiche den Hindernissen aus!
               </p>
             </>
           ) : (
             <>
-              <h2 className="text-balance text-4xl font-black text-red-400 drop-shadow-md sm:text-5xl">Erwischt!</h2>
+              <h2 className="text-balance text-4xl font-black text-red-400 drop-shadow-md sm:text-5xl">
+                Erwischt!
+              </h2>
               <p className="text-lg text-white/90">
-                Bierflaschen gesammelt: <span className="font-mono font-bold text-amber-300">{score}</span>
+                Bierflaschen gesammelt:{" "}
+                <span className="font-mono font-bold text-amber-300">{score}</span>
               </p>
             </>
           )}
@@ -801,8 +809,10 @@ export default function CoasterRunner() {
           </button>
 
           <div className="mt-2 text-sm text-white/70">
-            <span className="hidden sm:inline">← → bewegen · ↓ ducken · Leertaste starten</span>
-            <span className="sm:hidden">Wischen zum Bewegen · nach unten wischen zum Ducken</span>
+            <span className="hidden sm:inline">
+              ← → Hände bewegen · Leertaste starten
+            </span>
+            <span className="sm:hidden">Wischen zum Bewegen</span>
           </div>
         </div>
       )}
@@ -813,22 +823,14 @@ export default function CoasterRunner() {
           <button
             aria-label="Nach links"
             onClick={() => move(-1)}
-            className="flex h-16 w-20 items-center justify-center rounded-2xl bg-white/15 text-3xl text-white backdrop-blur-sm active:bg-white/30"
+            className="flex h-16 w-24 items-center justify-center rounded-2xl bg-white/15 text-3xl text-white active:bg-white/30"
           >
             ←
           </button>
           <button
-            aria-label="Ducken"
-            onTouchStart={() => setDuck(true)}
-            onClick={() => setDuck(true)}
-            className="flex h-16 flex-1 items-center justify-center rounded-2xl bg-white/15 text-lg font-bold text-white backdrop-blur-sm active:bg-white/30"
-          >
-            DUCKEN
-          </button>
-          <button
             aria-label="Nach rechts"
             onClick={() => move(1)}
-            className="flex h-16 w-20 items-center justify-center rounded-2xl bg-white/15 text-3xl text-white backdrop-blur-sm active:bg-white/30"
+            className="flex h-16 w-24 items-center justify-center rounded-2xl bg-white/15 text-3xl text-white active:bg-white/30"
           >
             →
           </button>
