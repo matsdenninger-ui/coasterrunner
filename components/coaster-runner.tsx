@@ -212,6 +212,13 @@ export default function CoasterRunner() {
       const H = canvas.clientHeight
       const s = stateRef.current
 
+      // Skip frames before the canvas is laid out (avoids drawing to an
+      // empty buffer, e.g. right after mount / hot-reload).
+      if (W < 2 || H < 2) {
+        rafRef.current = requestAnimationFrame(loop)
+        return
+      }
+
       if (s.phase === "playing") {
         update(s, dt)
       } else {
